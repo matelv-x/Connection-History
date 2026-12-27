@@ -97,6 +97,27 @@ copy_project_file "web/retro/history.html"
 copy_project_file "web/retro/js/history.js"
 copy_project_file "web/retro/css/history.css"
 
+if [ -f "$SG1_DIR/classes/spoken_mailbox.py" ] && [ -f "$SG1_DIR/web/spoken-mailbox.htm" ]; then
+  copy_project_file "web/retro/css/spoken-history.css"
+  copy_project_file "web/retro/js/spoken-history.js"
+  if [ -f "$SG1_DIR/web/retro/js/spoken-history.js" ] && [ -f "$SG1_DIR/web/retro/css/spoken-history.css" ]; then
+    sudo python3 - "$SG1_DIR/web/retro/history.html" <<'PYTHON'
+from pathlib import Path
+import sys
+
+page = Path(sys.argv[1])
+markup = page.read_text(encoding="utf-8")
+script = '  <script type="module" src="js/spoken-history.js?v=sent-refresh-1"></script>\n'
+if script not in markup:
+    marker = '  <script type="module" src="js/navigation.js?'
+    if markup.count(marker) != 1:
+        raise SystemExit("Unable to locate Retro history navigation script.")
+    page.write_text(markup.replace(marker, script + marker, 1), encoding="utf-8")
+PYTHON
+    echo "Enabled Spoken Messages in Retro Connection History."
+  fi
+fi
+
 echo
 echo "Patching and verifying server integration..."
 

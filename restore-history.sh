@@ -24,6 +24,8 @@ sudo rm -f "$SG1_DIR/web/js/connection_history.js"
 sudo rm -f "$SG1_DIR/web/retro/history.html"
 sudo rm -f "$SG1_DIR/web/retro/js/history.js"
 sudo rm -f "$SG1_DIR/web/retro/css/history.css"
+sudo rm -f "$SG1_DIR/web/retro/js/spoken-history.js"
+sudo rm -f "$SG1_DIR/web/retro/css/spoken-history.css"
 echo "Preserved connection history data and compatible dialing-log methods."
 
 sudo python3 - "$SG1_DIR" <<'PY'

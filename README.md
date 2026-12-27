@@ -31,6 +31,13 @@ sudo systemctl restart stargate.service
 
 - Adds or repairs the Connection History page.
 - Adds a Retro Smart Connection History page at `/retro/history.html`.
+- On SG1 v4 with the Spoken Messages mailbox installed, adds views for all
+  events, text messages and images. **Refresh Data** fetches sent and received
+  history in place. If a sent-history request still fails after retrying, the
+  page reloads once and restores the filters. Gates without the mailbox keep
+  the standard call history.
+- The Retro history page serves the same update to Safari and FramelessWindow
+  on macOS, Windows x64/ARM64 and Android.
 - Combines retained call history with current FAN availability, search and
   sorting without changing the dialing protocol.
 - Shows online FAN gates absent from retained outgoing history and FAN gates
