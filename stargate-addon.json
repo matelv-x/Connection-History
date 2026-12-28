@@ -4,6 +4,11 @@
   "id": "connection-history",
   "name": "Connection History",
   "repository": "matelv-x/Connection-History",
+  "update_notes": [
+    "Connection History 1.0.1 recognizes more menu layouts, removes duplicate history links and skips pages without an admin menu.",
+    "New log files and older root-owned logs with standard permissions inherit the configuration folder owner so the gate can save calls.",
+    "Retro detects Spoken Messages in either installation order and combines calls, messages and images in All events."
+  ],
   "platforms": ["v4"],
   "detect": {"all": [{"path": "web/connection_history.htm"}, {"path": "web/js/connection_history.js"}]},
   "install": {"argv": ["./history.sh", "{sg1_root}"], "timeout": 900},

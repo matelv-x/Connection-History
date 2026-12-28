@@ -97,25 +97,23 @@ copy_project_file "web/retro/history.html"
 copy_project_file "web/retro/js/history.js"
 copy_project_file "web/retro/css/history.css"
 
-if [ -f "$SG1_DIR/classes/spoken_mailbox.py" ] && [ -f "$SG1_DIR/web/spoken-mailbox.htm" ]; then
-  copy_project_file "web/retro/css/spoken-history.css"
-  copy_project_file "web/retro/js/spoken-history.js"
-  if [ -f "$SG1_DIR/web/retro/js/spoken-history.js" ] && [ -f "$SG1_DIR/web/retro/css/spoken-history.css" ]; then
-    sudo python3 - "$SG1_DIR/web/retro/history.html" <<'PYTHON'
+copy_project_file "web/retro/css/spoken-history.css"
+copy_project_file "web/retro/js/spoken-history.js"
+if [ -f "$SG1_DIR/web/retro/js/spoken-history.js" ] && [ -f "$SG1_DIR/web/retro/css/spoken-history.css" ]; then
+  sudo python3 - "$SG1_DIR/web/retro/history.html" <<'PYTHON'
 from pathlib import Path
 import sys
 
 page = Path(sys.argv[1])
 markup = page.read_text(encoding="utf-8")
-script = '  <script type="module" src="js/spoken-history.js?v=sent-refresh-1"></script>\n'
+script = '  <script type="module" src="js/spoken-history.js?v=unified-history-1"></script>\n'
 if script not in markup:
-    marker = '  <script type="module" src="js/navigation.js?'
-    if markup.count(marker) != 1:
-        raise SystemExit("Unable to locate Retro history navigation script.")
-    page.write_text(markup.replace(marker, script + marker, 1), encoding="utf-8")
+  marker = '  <script type="module" src="js/navigation.js?'
+  if markup.count(marker) != 1:
+      raise SystemExit("Unable to locate Retro history navigation script.")
+  page.write_text(markup.replace(marker, script + marker, 1), encoding="utf-8")
 PYTHON
-    echo "Enabled Spoken Messages in Retro Connection History."
-  fi
+  echo "Installed optional Spoken Messages view for Retro Connection History."
 fi
 
 echo
@@ -125,6 +123,8 @@ sudo python3 - "$SG1_DIR" "$HISTORY_STYLE" <<'PY'
 from pathlib import Path
 import ast
 import json
+import os
+import stat
 import re
 import shutil
 import sys
@@ -275,7 +275,14 @@ if updated_dialing_log_text != dialing_log_text:
 config_dir.mkdir(parents=True, exist_ok=True)
 defaults_dir.mkdir(parents=True, exist_ok=True)
 
+summary_path = config_dir / "milkyway-dialing_log.json"
 history_path = config_dir / "milkyway-dialing_history.json"
+new_logs = set()
+for path in (history_path, summary_path):
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+        raise SystemExit(f"Unsafe dialing log path: {path}")
+    if not path.exists():
+        new_logs.add(path)
 if not history_path.exists():
     history_path.write_text(json.dumps({
         "history": {
@@ -286,7 +293,6 @@ if not history_path.exists():
     }, indent=2) + "\n", encoding="utf-8")
     print("Created: config/milkyway-dialing_history.json")
 
-summary_path = config_dir / "milkyway-dialing_log.json"
 summary_default = defaults_dir / "dialing_log.json.dist"
 if not summary_path.exists():
     if summary_default.exists():
@@ -599,6 +605,20 @@ def normalize_existing_inbound_history_types():
 
 import_legacy_history_if_empty()
 normalize_existing_inbound_history_types()
+
+# sudo creates these two writable data files as root. Follow the gate's
+# configuration owner, including the legacy root:root 0644 installer case.
+owner = config_dir.stat()
+if owner.st_uid != 0 and os.geteuid() == 0:
+    for path in (history_path, summary_path):
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            meta = os.fstat(stream.fileno())
+            legacy = meta.st_gid == 0 and stat.S_IMODE(meta.st_mode) == 0o644
+            if (stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == 0
+                    and (path in new_logs or legacy)):
+                os.fchown(stream.fileno(), owner.st_uid, owner.st_gid)
+                print(f"Matched config owner: {path.name}")
+
 
 text = web_server.read_text(encoding="utf-8")
 
@@ -1018,54 +1038,115 @@ if missing:
 else:
     print("Verified: Stargate history hooks are present")
 
-for page in (base / "web").glob("*.htm"):
-    if page.name == "connection_history.htm":
-        continue
-    html = page.read_text(encoding="utf-8", errors="ignore")
-    updated_html = re.sub(
-        r'href=["\']/?connection_history\.htm(?:\?[^"\']*)?["\']',
-        'href="/retro/history.html"',
-        html,
-    )
-    if updated_html != html:
-        page.write_text(updated_html, encoding="utf-8")
-        print(f"Updated nav link: web/{page.name}")
-        continue
-    if "/retro/history.html" in html:
-        continue
-    config_marker = re.search(
-        r'(?m)^\s*<a class="dropdown-item[^"]*" href="(?:/?config\.htm|#)">Configuration</a>',
-        html,
-    )
-    if config_marker:
-        indent = re.match(r"\s*", config_marker.group(0)).group(0)
-        link = f'{indent}<a class="dropdown-item" href="/retro/history.html">Connection History</a>\n'
-        html = html[:config_marker.start()] + link + html[config_marker.start():]
-        page.write_text(html, encoding="utf-8")
-        print(f"Patched nav link: web/{page.name}")
-    else:
-        print(f"WARN: could not find Configuration menu marker in web/{page.name}")
+# BEGIN history navigation
+from html.parser import HTMLParser
+from html import unescape
+
+HISTORY_PATH = "/retro/history.html"
+OLD_HISTORY = "/connection_history.htm"
+
+
+class HistoryMenu(HTMLParser):
+    """Read anchor positions; never serialize the surrounding HTML or JS."""
+    def __init__(self, text, retro):
+        super().__init__()
+        self.text = text
+        self.lines = [0] + [m.end() for m in re.finditer("\n", text)]
+        self.retro = retro
+        self.groups = {}
+        self.stack = []
+        self.anchor = None
+        self.feed(text)
+        self.close()
+
+    def source_offset(self):
+        row, col = self.getpos()
+        return self.lines[row - 1] + col
+
+    def handle_starttag(self, tag, attrs):
+        attr = dict(attrs)
+        classes = (attr.get("class") or "").lower().split()
+        pos = self.source_offset()
+        if tag in ("nav", "ul", "div", "ol", "menu"):
+            menu = (tag in ("nav", "menu") or attr.get("role") in ("navigation", "menu")
+                    or set(classes).intersection(("dropdown-menu", "dropdown-content", "navbar", "navbar-nav", "nav")))
+            self.stack.append((tag, pos if menu else None))
+        if tag != "a":
+            return
+        self.anchor = None
+        group = next((g for _, g in reversed(self.stack) if g is not None), None)
+        raw = self.get_starttag_text()
+        match = re.search(r"""\$\{\s*isActive\s*\(\s*(['"])(.*?)\1\s*\)\s*\}""", raw) if self.retro else None
+        if group is None and not match and 'dropdown-item' not in classes:
+            return
+        url = match[2] if match else attr.get("href") or ""
+        path = re.split(r"[?#]", url.strip(), maxsplit=1)[0]
+        if path.startswith("./"):
+            path = path[2:]
+        if not path.startswith("/"):
+            path = "/" + path
+        self.anchor = (group, pos, pos + len(raw), path, url)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.anchor:
+            group, start, end, path, url = self.anchor
+            self.anchor = None
+            label = unescape(re.sub("<[^>]+>", "", self.text[end:self.source_offset()])).strip().lower()
+            if url == "#" and label == "configuration":
+                path = "/config.htm"
+            stop = self.text.index(">", self.source_offset()) + 1
+            self.groups.setdefault(group, []).append((path, start, stop))
+        for i in range(len(self.stack)-1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                break
+
+
+def patch_history_menu(text, retro=False):
+    groups = HistoryMenu(text, retro).groups
+    link = ("<a ${isActive('/retro/history.html')}>Connection History</a>" if retro else
+            '<a class="dropdown-item" href="/retro/history.html">Connection History</a>')
+    edits = []
+    found = False
+    for anchors in groups.values():
+        existing = [a for a in anchors if a[0] in (HISTORY_PATH, OLD_HISTORY)]
+        if existing:
+            found = True
+            keep = next((a for a in existing if a[0] == HISTORY_PATH), existing[0])
+            for item in existing:
+                path, start, stop = item
+                if item != keep:
+                    edits.append((start, stop, ""))
+                elif path == OLD_HISTORY:
+                    edits.append((start, stop, link))
+            continue
+        marker = next((a for p in ("/config.htm", "/info.htm", "/retro/info.html")
+                       for a in anchors if a[0] == p), None)
+        if not marker:
+            continue
+        found = True
+        start = marker[1]
+        indent = re.search(r"[ \t]*$", text[:start])[0]
+        newline = "\r\n" if "\r\n" in text else "\n"
+        edits.append((start, start, link + newline + indent))
+    for start, stop, replacement in sorted(edits, reverse=True):
+        text = text[:start] + replacement + text[stop:]
+    return text, found
+
 
 retro_nav = base / "web" / "retro" / "js" / "navigation.js"
-if retro_nav.exists():
-    js = retro_nav.read_text(encoding="utf-8", errors="ignore")
-    old_link = "            <a ${isActive('/connection_history.htm')}>Connection History</a>\n"
-    new_link = "            <a ${isActive('/retro/history.html')}>Connection History</a>\n"
-    if old_link in js:
-        retro_nav.write_text(js.replace(old_link, new_link, 1), encoding="utf-8")
-        print("Updated nav link: web/retro/js/navigation.js")
-    elif "/retro/history.html" not in js:
-        markers = [
-            "            <a ${isActive('/config.htm')}>Configuration</a>",
-            "            <a ${isActive('/info.htm')}>System Information</a>",
-        ]
-        for marker in markers:
-            if marker in js:
-                retro_nav.write_text(js.replace(marker, new_link + marker, 1), encoding="utf-8")
-                print("Patched nav link: web/retro/js/navigation.js")
-                break
-        else:
-            print("WARN: could not find retro Configuration menu marker")
+for page in [*(base / "web").glob("*.htm"), retro_nav]:
+    if page.name == "connection_history.htm" or not page.is_file():
+        continue
+    original = page.read_bytes().decode("utf-8", "surrogateescape")
+    updated, found = patch_history_menu(original, page == retro_nav)
+    if updated != original:
+        page.write_bytes(updated.encode("utf-8", "surrogateescape"))
+        print(f"Patched nav link: {page.relative_to(base)}")
+    elif not found:
+        level = "WARN" if page == retro_nav or re.search(r'<nav\b|class=["\x27]dropdown-menu\b', original, re.I) else "Skipped"
+        print(f"{level}: no matching admin menu in {page.relative_to(base)}")
+# END history navigation
 
 PY
 

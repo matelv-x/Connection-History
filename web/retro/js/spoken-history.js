@@ -7,7 +7,13 @@ const canIntegrate = view && nativeStatus && nativeTable
   && [...view.options].some(option => option.value === "history")
   && ["direction", "order", "search", "refresh"].every(id => byId(id));
 
-if (!standalone && canIntegrate) installIntoHistory();
+// The History add-on can be installed before Spoken Messages.
+const hasMailbox = standalone || (canIntegrate && await fetch("/spoken-mailbox.htm", {
+  cache: "no-store", signal: AbortSignal.timeout(5000)
+}).then(async response => response.ok && (await response.text()).includes("/js/spoken-mailbox.js"))
+  .catch(() => false));
+
+if (!standalone && hasMailbox) { installIntoHistory(); view.value = "sg1-all"; }
 
 function installIntoHistory() {
   const options = [["All events", "sg1-all"], ["Text messages", "sg1-message"], ["Images", "sg1-image"]];
@@ -49,7 +55,7 @@ const results = {
   queued: "Queued", ready: "Ready", sending: "Sending", expired: "Expired", unconfirmed: "Unconfirmed"
 };
 const mailboxURL = "/stargate/do/spoken_messages_mailbox";
-const launchURL = "/stargate/do/spoken_messages_mailbox";
+const launchURL = "/stargate/do/spoken_messages_launch";
 const addressKey = address => Array.isArray(address) ? address.join("-") : "";
 const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
 const mode = () => byId("view")?.value;
@@ -67,7 +73,11 @@ const reloadStateKey = "sg1-history-refresh-filters";
 
 async function json(url, options = {}) {
   const response = await fetch(url, {cache: "no-store", signal: AbortSignal.timeout(10000), ...options});
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(`HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 
@@ -84,18 +94,31 @@ const calls = () => json("/stargate/get/dialing_history");
 async function recentSentMessages() {
   const messages = [];
   let before;
+  let endpoint = launchURL;
   do {
-    const page = await json(launchURL, {
+    const request = {
       method: "POST",
       headers: {"Content-Type": "application/json", "X-SG1-Spoken-Mailbox":"1","X-SG1-Spoken-Launch": "1", "X-SG1-Spoken-Composer": "1"},
       body: JSON.stringify({action: "sent", before})
-    });
+    };
+    let page;
+    try {
+      page = await json(endpoint, request);
+    } catch (error) {
+      if (before || !unsupported(error)) throw error;
+      endpoint = mailboxURL;
+      page = await json(endpoint, request);
+    }
     if (!Array.isArray(page.messages)) throw new Error("Invalid recent sent history");
     messages.push(...page.messages);
     if (!page.next || (before && page.next >= before)) break;
     before = page.next;
   } while (true);
   return messages;
+}
+
+function unsupported(error) {
+  return [400, 404, 405, 501].includes(error.status);
 }
 
 function callRow(call, book) {
@@ -240,14 +263,18 @@ async function load(manual = false) {
       const [recent, older] = await Promise.allSettled([
         retryWhenRefreshing(recentSentMessages, manual),
         retryWhenRefreshing(async () => {
-          const page = await mailbox("sent");
+          const page = await mailbox("sent").catch(error => {
+            if (unsupported(error)) return {messages: []};
+            throw error;
+          });
           if (!Array.isArray(page.messages)) throw new Error("Invalid older sent history");
           return page.messages;
         }, manual)
       ]);
       if (recent.status === "fulfilled") recentSentRows = recent.value;
       if (older.status === "fulfilled") olderSentRows = older.value;
-      events.push(...recentSentRows.concat(olderSentRows).map(row => messageRow(row, true)));
+      const sentById = new Map(olderSentRows.concat(recentSentRows).map(row => [row.id || row, row]));
+      events.push(...Array.from(sentById.values(), row => messageRow(row, true)));
       if (recent.status === "rejected" || older.status === "rejected") {
         notices.push("Sent history is incomplete.");
         if (manual && active()) {
@@ -270,21 +297,29 @@ async function load(manual = false) {
   }
 }
 
-if (standalone || canIntegrate) restoreFiltersAfterReload();
+if (hasMailbox) restoreFiltersAfterReload();
 
 if (standalone) {
   for (const id of ["type", "direction", "order", "search"]) byId(id).addEventListener("input", render);
   byId("refresh").addEventListener("click", () => load(true));
   load();
-} else if (canIntegrate) {
+} else if (hasMailbox) {
   const table = byId("sg1-activity-table");
   const direction = byId("direction");
   const order = byId("order");
+  const nativeSummary = document.querySelector(".history-summary");
+  const nativeFootnote = document.querySelector(".footnote");
+  const introduction = document.querySelector(".history-heading .intro");
+  const nativeIntroduction = introduction?.textContent;
   const show = () => {
     const viewing = active();
     const previous = !table.hidden;
     table.hidden = statusLine.hidden = totals.hidden = !viewing;
     nativeTable.hidden = nativeStatus.hidden = viewing;
+    if (nativeSummary) nativeSummary.hidden = viewing;
+    if (nativeFootnote) nativeFootnote.hidden = viewing;
+    if (introduction) introduction.textContent = viewing
+      ? "Recorded calls, text messages and images." : nativeIntroduction;
     if (viewing && !previous) {
       legacyDirection = [...direction.options].map(option => option.textContent);
       for (const option of direction.options) {
